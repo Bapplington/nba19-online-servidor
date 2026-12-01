@@ -163,6 +163,12 @@ def config_live_run():
            "IMG_LIBRARY": "venueMapRio3v3", "IMGKEY": "18", "X": "1897.0", "Y": "2625.0",
            "DIFFICULTY": "1", "DIFFICULTY_LABEL": "NBA_SC_MAP_VENUE_DIFFICULTY_1",
            "TEAM_TYPE": "TEAMTYPE_3V3", "OVERRIDES": overrides, "AWAY": "210", "HOME": "310"}
+    stadium_id = os.environ.get("NBA_LIVE_RUN_STADIUM_ID", "").strip()
+    if stadium_id:
+        if not (stadium_id.isascii() and stadium_id.isdecimal() and
+                len(stadium_id) <= 5 and 1 <= int(stadium_id) <= 65535):
+            raise ValueError("NBA_LIVE_RUN_STADIUM_ID must be an integer from 1 to 65535")
+        rio["STADIUM_IDS"] = f"{int(stadium_id)}:{int(stadium_id)}:"
     c = {"VENUE_IDENTIFIER": "RIO"}
     c.update({f"RIO_{k}": v for k, v in rio.items()})
     return c

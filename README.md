@@ -47,6 +47,18 @@ The released package has all of that ready (`Client` folder).
 | `NBA_DEDICADO=0` | Old P2P topology (not playable; research only). |
 | `NBA_RIVAL_FALSO=1` | Matches you instantly with a fake opponent, to test with a single PC. |
 | `NBA_PUERTO_JUEGO` | UDP port of the match server (7000). |
+| `NBA_LIVE_RUN_STADIUM_ID` | Experimental replacement for both stadium IDs in the advertised Live Run venue. The default is 4110 (Parque do Rio). |
+
+To test Kezar Pavilion (4040), stop the previous server and start the updated server from PowerShell:
+
+```powershell
+$env:NBA_LIVE_RUN_STADIUM_ID = '4040'
+python -u servidor.py
+```
+
+Reconnect the 2.4 client, create a fresh Live Run lobby, and verify the court after the match loads.
+The existing Rio lobby name and artwork still appear. The override preserves the existing team type.
+Clear the environment variable and restart the server to restore the default stadium.
 
 Logs are written to `logs/`.
 

@@ -275,7 +275,11 @@ def _atributos_escenario(peticion):
     """scenarioAttributes (mapa cadena -> generico) como cadenas: Live Run manda PLAYER_CAPACITY,
     MIN_PLAYER_COUNT, TeamType, GameSessionState, OSDK_gameMode..."""
     scna = campo(peticion, "SCNA")
-    return {k: str(v[1]) for k, v in (scna[2] if scna else []) if v and v[1] is not None}
+    atributos = {k: str(v[1]) for k, v in (scna[2] if scna else []) if v and v[1] is not None}
+    if campo(peticion, "SCNM", ""):
+        # Live Run is the only scenario matchmaking mode supported here.
+        atributos["MIN_PLAYER_COUNT"] = "1"
+    return atributos
 
 
 class _SesionFalsa:

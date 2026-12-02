@@ -1,3 +1,11 @@
+<!-- bapplington-live-run:start -->
+## Bapplington Live Run server
+
+The [Live Run server preview branch](https://github.com/Bapplington/nba19-online-servidor/tree/live-run-tested-sync) contains the current source for Tailscale hosting, Native and shadPS4 login, public lobby search, and separate 3v3 and 5v5 court lists. The branch README includes the host setup.
+
+Two-player Live Run and alternate courts have been tested in-game. Individual venues, NBA-style rules, Court Battles modifiers, and countdown overrides still need validation. Post-match crashes can still occur. This repository contains server source. Bring your own game files and client.
+<!-- bapplington-live-run:end -->
+
 # NBA LIVE 19 online – community server for shadPS4
 
 A server that replaces EA's (shut down) servers for **NBA LIVE 19** (PS4, CUSA11355 v1.00) so the **ranked 1 vs 1 match** and **Live Run 3 vs 3** can be played online with the [shadPS4](https://github.com/danilenko22/shadPS4/tree/nba19-fix) emulator (branch `nba19-fix`, which has the client-side changes).

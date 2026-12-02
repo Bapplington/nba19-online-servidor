@@ -40,6 +40,14 @@ Each player uses the shadPS4 build from branch `nba19-fix` with:
 
 The released package has all of that ready (`Client` folder).
 
+## Live Run over Tailscale
+
+Run `Start-TailscaleServer.cmd` with Tailscale connected and Python installed. Enter the host's Tailscale address in the game launcher. The server accepts Native's HTTP login from Tailscale and loopback addresses and shadPS4 HTTPS login. Search the same team-size mode and open a private lobby to the public before others search for it.
+
+The Tailscale CMD enables the expanded venue list with separate 3v3 and 5v5 entries. Individual courts still need gameplay checks. The server defaults to two humans. Clients can enforce their own countdown and minimum.
+
+The local `live-server-rules.json` can override `minimum`, `countdown`, `target`, `minutes`, and `style` separately under the `3v3` and `5v5` keys. The styles are `Street`, `NBA`, and, for 5v5, `Court Battles`. The countdown, NBA-style rules, and Court Battles modifiers are experimental.
+
 ## Environment variables (debugging)
 
 | Variable | Effect |

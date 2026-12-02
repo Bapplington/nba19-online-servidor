@@ -12,6 +12,7 @@ NBA_DEDICADO=0 vuelve a la partida entre pares (CLIENT_SERVER_PEER_HOSTED).
 import base64
 import itertools
 import os
+import live_rules
 import socket
 import threading
 import time
@@ -275,7 +276,11 @@ def _atributos_escenario(peticion):
     """scenarioAttributes (mapa cadena -> generico) como cadenas: Live Run manda PLAYER_CAPACITY,
     MIN_PLAYER_COUNT, TeamType, GameSessionState, OSDK_gameMode..."""
     scna = campo(peticion, "SCNA")
-    return {k: str(v[1]) for k, v in (scna[2] if scna else []) if v and v[1] is not None}
+    atributos = {k: str(v[1]) for k, v in (scna[2] if scna else []) if v and v[1] is not None}
+    escenario = campo(peticion, "SCNM", "") or ""
+    if escenario.endswith(("LR3v3", "LR5v5")):
+        atributos["MIN_PLAYER_COUNT"] = str(live_rules.settings(escenario[-3:])["minimum"])
+    return atributos
 
 
 class _SesionFalsa:
@@ -322,7 +327,8 @@ def _a_todos(p, notifs, excepto=None):
 def _partida_de(s, gid=None):
     with _lock:
         if gid:                       # una peticion sobre una partida ya cerrada no toca la actual
-            return _partidas.get(gid)
+            p = _partidas.get(gid)
+            return p if p and any(j["sesion"] is s for j in p["jugadores"]) else None
         for p in _partidas.values():
             if any(j["sesion"] is s for j in p["jugadores"]):
                 return p
@@ -330,33 +336,60 @@ def _partida_de(s, gid=None):
 
 
 # ---------------------------------------------------------------- comandos
+def _programar_matchmaking(accion, args, *jugadores):
+    solicitudes = [(j["sesion"], j["msid"]) for j in jugadores]
+    ahora = time.monotonic()
+    demora = max(0.5, *(getattr(s, "reentrada_live_run", 0) - ahora
+                         for s, _ in solicitudes))
+
+    def ejecutar():
+        with _lock:
+            if all(getattr(s, "matchmaking_pendiente", None) == msid
+                   for s, msid in solicitudes):
+                accion(*args)
+
+    if demora > 0.5:
+        jugadores[0]["sesion"].log(f"GameManager: esperando {demora:.2f}s antes de volver al lobby")
+    t = threading.Timer(demora, ejecutar)
+    t.daemon = True
+    t.start()
+
+
 def manejar(s, cmd, f):
     """Devuelve campos de respuesta (lista), o (campos, notificaciones_para_mi)."""
     if cmd in (START_MATCHMAKING, START_MATCHMAKING_SCENARIO):
+        escenario_nuevo = campo(f, "SCNM", "") or ""
         while (vieja := _partida_de(s)) is not None:     # partida anterior que el cliente no cerro
+            if (vieja["escenario"].endswith(("LR3v3", "LR5v5"))
+                    and escenario_nuevo.endswith(("LR3v3", "LR5v5"))
+                    and vieja["escenario"][-3:] != escenario_nuevo[-3:]):
+                s.reentrada_live_run = time.monotonic() + 3.0
             _terminar(vieja, next((j for j in vieja["jugadores"] if j["sesion"] is s), None), cmd)
         msid = next(_ids)
+        with _lock:
+            s.matchmaking_pendiente = msid
         yo = _info_jugador(s, msid, f)
         if yo["escenario"]:
             s.log(f"GameManager: escenario {yo['escenario']} {yo['scna']}")
             sala = _sala_abierta(yo)
             if sala is not None:                    # sala de Live Run con sitio: entra en ella
-                threading.Timer(0.5, _entrar_en_sala, args=(sala, yo)).start()
+                _programar_matchmaking(_entrar_en_sala, (sala, yo), yo)
                 return _respuesta_mm(msid, escenario=True)
         with _lock:
             _cola[:] = [x for x in _cola if x["sesion"] is not s]
-            rival = next((x for x in _cola if x["escenario"] == yo["escenario"]), None)
+            rival = next((x for x in _cola if x["escenario"] == yo["escenario"]
+                          and not yo["escenario"].startswith("CreatePrivate")), None)
             if rival is not None:
                 _cola.remove(rival)
             else:
                 _cola.append(yo)
         s.log(f"GameManager: {yo['nombre']} busca partida (MSID {msid}); "
               f"{'emparejado con ' + rival['nombre'] if rival else 'esperando rival'}")
-        if rival is None and yo["escenario"] and _minimo(yo) <= 1:
+        if rival is None and yo["escenario"]:
             with _lock:                             # sala de 1 jugador como minimo: se crea ya
                 _cola[:] = [x for x in _cola if x is not yo]
-            s.log(f"GameManager: sala {yo['escenario']} creada con {yo['nombre']} solo (minimo 1)")
-            threading.Timer(0.5, _crear_partida, args=(yo,)).start()
+            s.log(f"GameManager: sala {yo['escenario']} creada con {yo['nombre']} (minimo {_minimo(yo)})")
+            _programar_matchmaking(_crear_partida, (yo,), yo)
             return _respuesta_mm(msid, escenario=True)
         if rival is None and RIVAL_FALSO:
             with _lock:
@@ -364,19 +397,24 @@ def manejar(s, cmd, f):
             rival, yo = yo, _rival_falso(yo)
             s.log("GameManager: emparejado con un rival ficticio (NBA_RIVAL_FALSO)")
         if rival is not None:
-            threading.Timer(0.5, _crear_partida, args=(rival, yo)).start()
+            reales = [j for j in (rival, yo) if not isinstance(j["sesion"], _SesionFalsa)]
+            _programar_matchmaking(_crear_partida, (rival, yo), *reales)
         return _respuesta_mm(msid, escenario=bool(yo["escenario"]))
 
     if cmd in (CANCEL_MATCHMAKING, CANCEL_MATCHMAKING_SCENARIO):
+        msid_c = campo(f, "MSID", 0)
         with _lock:
+            if not msid_c or getattr(s, "matchmaking_pendiente", None) == msid_c:
+                s.matchmaking_pendiente = None
             antes = len(_cola)
-            _cola[:] = [x for x in _cola if x["sesion"] is not s]
+            _cola[:] = [x for x in _cola if x["sesion"] is not s or (msid_c and x["msid"] != msid_c)]
         s.log(f"GameManager: emparejamiento cancelado ({antes - len(_cola)} en cola)")
         p = _partida_de(s)                   # partida que el cliente no llego a aceptar
         if p is not None:
-            _terminar(p, next((j for j in p["jugadores"] if j["sesion"] is s), None), cmd)
+            jugador = next((j for j in p["jugadores"] if j["sesion"] is s), None)
+            if jugador is not None and (not msid_c or jugador["msid"] == msid_c):
+                _terminar(p, jugador, cmd)
         # NotifyMatchmakingFailed (TDF NotifyMatchmakingFinished): sin ella el cliente sigue esperando
-        msid_c = campo(f, "MSID", 0)
         fin = [("DURA", tdf.TIME, 0), ("MAXF", V, 100),
                ("MSCD", V, msid_c if cmd == CANCEL_MATCHMAKING_SCENARIO else 0), ("MSID", V, msid_c),
                ("RSLT", V, SESSION_CANCELED), ("USID", V, s.uid)]
@@ -421,6 +459,8 @@ def manejar(s, cmd, f):
         return []
     if cmd == ADVANCE_GAME_STATE:
         p["estado"] = campo(f, "GSTA", p["estado"])
+        if p["estado"] == IN_GAME:
+            p["inicio_partido"] = True
         _a_todos(p, [(GAME_MANAGER, N_GAME_STATE_CHANGE, [("GID ", V, p["gid"]), ("GSTA", V, p["estado"])])])
         s.log(f"GameManager: partida {p['gid']}: estado {p['estado']} (NotifyGameStateChange a todos)")
         return []
@@ -524,12 +564,26 @@ def _minimo(j):
     return _entero(j["scna"].get("MIN_PLAYER_COUNT"), 2)
 
 
+def _puede_entrar(p, yo):
+    scenario = yo["escenario"]
+    if scenario not in ("FindPublicLobbyLR3v3", "FindPublicLobbyLR5v5"):
+        return False
+    private_scenario = scenario.replace("FindPublic", "CreatePrivate", 1)
+    public = p["escenario"] == scenario or (
+        p["escenario"] == private_scenario
+        and _entero(p["attr"].get("OpenedPublicTime"), 0) > 0
+    )
+    return (public and p["estado"] == PRE_GAME
+            and p["attr"].get("GameSessionState", "LOBBY") == "LOBBY"
+            and len(p["jugadores"]) < p["cap"]
+            and all(j["sesion"] is not yo["sesion"] for j in p["jugadores"]))
+
+
 def _sala_abierta(yo):
     """Partida del mismo escenario con sitio libre (Live Run: salas de hasta PLAYER_CAPACITY)."""
     with _lock:
         for p in _partidas.values():
-            if (p["escenario"] == yo["escenario"] and len(p["jugadores"]) < p["cap"]
-                    and all(j["sesion"] is not yo["sesion"] for j in p["jugadores"])):
+            if _puede_entrar(p, yo):
                 return p
     return None
 
@@ -537,7 +591,7 @@ def _sala_abierta(yo):
 def _entrar_en_sala(p, yo):
     """Un jugador mas en una sala ya creada: su NotifyGameSetup y NotifyPlayerJoining a los demas."""
     with _lock:
-        if p["gid"] not in _partidas:
+        if p["gid"] not in _partidas or not _puede_entrar(p, yo):
             return
         p["jugadores"].append(yo)
     yo["sesion"].log(f"GameManager: {yo['nombre']} entra en la sala {p['gid']} ({len(p['jugadores'])}/{p['cap']})")
@@ -563,6 +617,13 @@ def _crear_partida(anfitrion, *invitados):
     # ST_QTR_LEN los cuartos duran 0 y terminan nada mas sacar.
     for nombre, valor in _reglas_genericas(anfitrion["peticion"]).items():
         p["attr"].setdefault(nombre, valor)
+    if escenario.endswith(("LR3v3", "LR5v5")):
+        rules = live_rules.settings(escenario[-3:])
+        for key in ("PublicMinPlayersStartCountdownTime", "PublicFullLobbyStartCountdownTime",
+                    "PrivateStartCountdownTime"):
+            p["attr"][key] = str(rules["countdown"])
+        if rules["style"] == "NBA":
+            p["attr"]["ST_QTR_LEN"] = str(rules["minutes"])
     with _lock:
         _partidas[gid] = p
     anfitrion["sesion"].log(f"GameManager: partida {gid} creada: anfitrion {anfitrion['nombre']} "
@@ -765,7 +826,13 @@ def _probar_variantes(p, variantes, pausa=6.0):
 
 def _terminar(p, yo, motivo):
     with _lock:
-        _partidas.pop(p["gid"], None)
+        if _partidas.pop(p["gid"], None) is None:
+            return
+        if p["escenario"] and p.get("inicio_partido"):
+            hasta = time.monotonic() + 3.0
+            for j in p["jugadores"]:
+                if not isinstance(j["sesion"], _SesionFalsa):
+                    j["sesion"].reentrada_live_run = hasta
     p["jugadores"][0]["sesion"].log(f"GameManager: partida {p['gid']} cerrada (motivo {motivo if isinstance(motivo, str) else hex(motivo)}, "
                                     f"por {yo['nombre'] if yo else '?'})")
     uid = yo["uid"] if yo else 0
@@ -777,10 +844,23 @@ def _terminar(p, yo, motivo):
 def desconectado(s):
     """Llamar al cerrarse la conexion de una sesion."""
     with _lock:
+        s.matchmaking_pendiente = None
         _cola[:] = [x for x in _cola if x["sesion"] is not s]
     p = _partida_de(s)
     if p:
         _terminar(p, next((j for j in p["jugadores"] if j["sesion"] is s), None), "desconexion")
+
+
+def solo_live_run(uid):
+    with _lock:
+        return any(
+            p["escenario"] in ("FindPublicLobbyLR3v3", "CreatePrivateLobbyLR3v3",
+                               "FindPublicLobbyLR5v5", "CreatePrivateLobbyLR5v5")
+            and p["minimo"] == 1
+            and len(p["jugadores"]) == 1
+            and p["jugadores"][0]["uid"] == uid
+            for p in _partidas.values()
+        )
 
 
 def puesto_dist(uid):

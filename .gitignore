@@ -6,3 +6,8 @@ redirector.key
 build/
 dist/
 *.spec
+live-server-rules.json
+server_ip.txt
+.env
+*.pem
+*.pfx

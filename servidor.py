@@ -16,6 +16,7 @@ import os
 import re
 import socket
 import ssl
+from ipaddress import IPv4Address, IPv4Network
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -76,7 +77,8 @@ _ultimo_nombre = [None]   # firstpartyid (nombre PSN) del ultimo getServerInstan
 
 
 def log(msg):
-    linea = f"[{datetime.datetime.now():%H:%M:%S.%f}] {msg}"
+    ahora = datetime.datetime.now().astimezone()
+    linea = f"[{ahora.isoformat(sep=' ', timespec='microseconds')}] {msg}"
     with _lock:
         print(linea, flush=True)
         with open(os.path.join(LOGS, "servidor.log"), "a", encoding="utf-8") as f:
@@ -205,14 +207,41 @@ class Nucleus(BaseHTTPRequestHandler):
     do_POST = do_GET
 
 
+class LoginHTTPServer(ThreadingHTTPServer):
+    tailscale_range = IPv4Network("100.64.0.0/10")
+
+    def __init__(self, address, handler, tls_context):
+        self.tls_context = tls_context
+        super().__init__(address, handler)
+
+    def process_request_thread(self, request, client_address):
+        # Native sends HTTP directly. ShadPS4 opens with a TLS handshake.
+        try:
+            request.settimeout(10)
+            first_byte = request.recv(1, socket.MSG_PEEK)
+            if not first_byte:
+                self.shutdown_request(request)
+                return
+            if first_byte == b"\x16":
+                request = self.tls_context.wrap_socket(request, server_side=True)
+            else:
+                peer = IPv4Address(client_address[0])
+                if not (peer.is_loopback or peer in self.tailscale_range):
+                    self.shutdown_request(request)
+                    return
+        except OSError:
+            self.shutdown_request(request)
+            return
+        super().process_request_thread(request, client_address)
+
+
 def servir_https(puerto, handler, nombre):
-    srv = ThreadingHTTPServer(("0.0.0.0", puerto), handler)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
     ctx.set_ciphers("ALL:@SECLEVEL=0")
     ctx.load_cert_chain(os.path.join(AQUI, "redirector.crt"), os.path.join(AQUI, "redirector.key"))
-    srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
-    log(f"{nombre} HTTPS escuchando en :{puerto}")
+    srv = LoginHTTPServer(("0.0.0.0", puerto), handler, ctx)
+    log(f"{nombre} HTTP/HTTPS escuchando en :{puerto}")
     srv.serve_forever()
 
 

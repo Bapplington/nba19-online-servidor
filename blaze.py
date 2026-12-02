@@ -16,6 +16,7 @@ import threading
 import time
 
 import gamemanager
+import live_rules
 import nba
 import tdf
 import rutas
@@ -163,8 +164,93 @@ def config_live_run():
            "IMG_LIBRARY": "venueMapRio3v3", "IMGKEY": "18", "X": "1897.0", "Y": "2625.0",
            "DIFFICULTY": "1", "DIFFICULTY_LABEL": "NBA_SC_MAP_VENUE_DIFFICULTY_1",
            "TEAM_TYPE": "TEAMTYPE_3V3", "OVERRIDES": overrides, "AWAY": "210", "HOME": "310"}
-    c = {"VENUE_IDENTIFIER": "RIO"}
-    c.update({f"RIO_{k}": v for k, v in rio.items()})
+    stadium_id = os.environ.get("NBA_LIVE_RUN_STADIUM_ID", "").strip()
+    if stadium_id:
+        if not (stadium_id.isascii() and stadium_id.isdecimal() and
+                len(stadium_id) <= 5 and 1 <= int(stadium_id) <= 65535):
+            raise ValueError("NBA_LIVE_RUN_STADIUM_ID must be an integer from 1 to 65535")
+        stadium_id = str(int(stadium_id))
+    venues = {"RIO": rio}
+    if stadium_id == "4111":
+        # Keep the stock image fields populated until venue-specific assets are mapped.
+        alternatives = [
+            ("LAVAPIES", 31, 4111, "Lavapies", "Madrid, Spain"),
+            ("DONGDAN", 32, 4112, "Dongdan", "Beijing, China"),
+            ("QUAI54", 33, 4106, "Quai 54", "Paris, France"),
+            ("TENEMENT", 34, 4107, "Tenement Court", "Taguig, Philippines"),
+            ("KEZAR", 35, 4040, "Kezar Pavilion", "San Francisco, USA"),
+            ("KINGDREW", 36, 4029, "King Drew Magnet High School", "Los Angeles, USA"),
+        ]
+        # Single entry per named court. IDs in the second tuple are reserved for
+        # dedicated 5v5 entries so the client can filter by TEAM_TYPE.
+        full_courts = (
+            (4025, "Venice Beach"), (4027, "Rucker Park"), (4031, "Barry Farms"),
+            (4033, "Whitney Young High School"), (4035, "Seattle Pacific University"),
+            (4037, "Hoop Dome"), (4039, "Brooklyn Park"), (4042, "Fonde Rec Center"),
+            (4044, "The Cage at W. 4th"), (4046, "Margaret Hie Ding Lin"),
+            (4048, "Adidas Rookie Showcase"), (4050, "Impact Gym"), (4052, "Dyckman Park"),
+            (4054, "Jackson Park"), (4056, "Orlando Downtown Rec"), (4058, "Jordan Learn Live Gym"),
+            (4060, "Raptors Practice"), (4064, "Terminal 23"), (4066, "Baruch College"),
+            (4068, "Bo Jackson Gym"), (4113, "Nike Crown League"), (4114, "Miami Pro Am"),
+            (4164, "House of Embiid"), (4165, "House of Harden"),
+        )
+        event_courts = (
+            (4062, "The One Court"), (4071, "Cherashore Playground"), (4089, "Undefeated"),
+            (4090, "Star Wars"), (4091, "BAPE '18"), (4092, "Pink Dolphin '18"),
+            (4093, "Just Don"), (4115, "One Court"), (4116, "LiveStrike"),
+            (4132, "Madsteez"), (4133, "ABSTRK"), (4134, "BAPE"),
+            (4135, "It's a Living!"), (4136, "Billionaire Boys Club"), (4137, "Lourdes Villagomez"),
+            (4138, "Felipe Pantone"), (4139, "STASH"), (4140, "Joshua Vides"),
+            (4141, "Ricardo Cavolo"), (4142, "D-Face"), (4143, "ROKIT"),
+            (4144, "New Era"), (4145, "The Sanctuary by Victor Solomon"), (4146, "Kevin Lyons"),
+            (4147, "NoPattern"), (4148, "Pigalle"), (4149, "Pink+Dolphin"),
+            (4150, "Revok"), (4166, "ROKIT: Chelsea"), (4170, "BB Sketch"),
+        )
+        for venue_id, (stadium, name) in enumerate((*full_courts, *event_courts), 40):
+            alternatives.append((f"COURT{stadium}", venue_id, stadium, name, ""))
+        hidden_courts = (
+            (100, 4013, "One Court (Legacy)"),
+            (101, 4014, "Brooklyn Park (Alternate)"),
+            (102, 4063, "RDV"),
+            (103, 4085, "Draft Combine"),
+            (104, 4088, "Cherashore Playground (Alternate)"),
+            (105, 4117, "One Court (Alternate)"),
+        )
+        for venue_id, stadium, name in hidden_courts:
+            alternatives.append((f"COURT{stadium}", venue_id, stadium, name, ""))
+        for identifier, venue_id, stadium, name, location in alternatives:
+            venues[identifier] = dict(rio, ID=str(venue_id), NAME=name, LOC=location,
+                                      STADIUM_IDS=f"{stadium}:{stadium}:")
+        for identifier, venue_id in (("KEZAR", 37), ("KINGDREW", 38)):
+            venues[identifier + "5V5"] = dict(venues[identifier], ID=str(venue_id),
+                                               TEAM_TYPE="TEAMTYPE_5V5")
+        if os.getenv("NBA_LIVE_RUN_MIGOS_TEST") == "1":
+            rio["HOME"] = "3504"
+        for venue_id, (stadium, _) in enumerate(full_courts, 120):
+            identifier = f"COURT{stadium}"
+            venues[identifier + "5V5"] = dict(venues[identifier], ID=str(venue_id),
+                                               TEAM_TYPE="TEAMTYPE_5V5")
+        for mode in ("3v3", "5v5"):
+            rules = live_rules.settings(mode)
+            nba_overrides = "should_win_on_score_or_higher:0:point_override_normal:2:point_override_perimeter:3:"
+            nba_overrides += "".join(
+                f"slider_gp_{foul}_foul_frequency_{side}:50:"
+                for foul in ("block", "charge", "dunk_shot", "jump_shot", "layup_shot", "post_shot", "reach_in")
+                for side in ("cpu", "user")
+            )
+            for venue in venues.values():
+                if venue["TEAM_TYPE"] == "TEAMTYPE_" + mode.upper():
+                    base = (nba_overrides if rules["style"] == "NBA"
+                            else overrides.replace("score_to_win:21:", f"score_to_win:{rules['target']}:"))
+                    venue["OVERRIDES"] = live_rules.merge_overrides(
+                        base, rules["overrides"] if rules["style"] == "Court Battles" else {}
+                    )
+    elif stadium_id:
+        rio["STADIUM_IDS"] = f"{stadium_id}:{stadium_id}:"
+    identifiers = ":".join(venues) + ":" if len(venues) > 1 else "RIO"
+    c = {"VENUE_IDENTIFIER": identifiers}
+    for identifier, fields in venues.items():
+        c.update({f"{identifier}_{k}": v for k, v in fields.items()})
     return c
 
 
@@ -311,7 +397,13 @@ class Sesion:
 
     def fetch_client_config(self, h, f):
         cfid = campo(f, "CFID", "")
-        return self.reply(h, [("CONF", tdf.MAP, (tdf.STRING, tdf.STRING, self.config_items(cfid)))])
+        items = self.config_items(cfid)
+        if cfid == "NBA_LIVE_RUN":
+            venue = dict(items)
+            for name in venue["VENUE_IDENTIFIER"].strip(":").split(":"):
+                self.log(f"Live Run config: {name}, venue ID {venue[f'{name}_ID']}, "
+                         f"stadium IDs {venue[f'{name}_STADIUM_IDS']}")
+        return self.reply(h, [("CONF", tdf.MAP, (tdf.STRING, tdf.STRING, items))])
 
     # ---------- ajustes de usuario (persistentes, clave = nombre PSN) ----------
     def _ajustes(self):

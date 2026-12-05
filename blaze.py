@@ -211,7 +211,6 @@ def config_live_run():
         hidden_courts = (
             (100, 4013, "One Court (Legacy)"),
             (101, 4014, "Brooklyn Park (Alternate)"),
-            (102, 4063, "RDV"),
             (103, 4085, "Draft Combine"),
             (104, 4088, "Cherashore Playground (Alternate)"),
             (105, 4117, "One Court (Alternate)"),

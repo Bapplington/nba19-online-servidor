@@ -164,7 +164,7 @@ def config_live_run():
            "IMG_LIBRARY": "venueMapRio3v3", "IMGKEY": "18", "X": "1897.0", "Y": "2625.0",
            "DIFFICULTY": "1", "DIFFICULTY_LABEL": "NBA_SC_MAP_VENUE_DIFFICULTY_1",
            "TEAM_TYPE": "TEAMTYPE_3V3", "OVERRIDES": overrides, "AWAY": "210", "HOME": "310"}
-    stadium_id = os.environ.get("NBA_LIVE_RUN_STADIUM_ID", "").strip()
+    stadium_id = os.environ.get("NBA_LIVE_RUN_STADIUM_ID", "4111").strip()
     if stadium_id:
         if not (stadium_id.isascii() and stadium_id.isdecimal() and
                 len(stadium_id) <= 5 and 1 <= int(stadium_id) <= 65535):
@@ -215,18 +215,26 @@ def config_live_run():
             (103, 4085, "Draft Combine"),
             (104, 4088, "Cherashore Playground (Alternate)"),
             (105, 4117, "One Court (Alternate)"),
+            (107, 4015, "Tutorial Stadium (Test)"),
+            (108, 4118, "Visualization 3v3 (Test)"),
         )
         for venue_id, stadium, name in hidden_courts:
             alternatives.append((f"COURT{stadium}", venue_id, stadium, name, ""))
+        # Preserve surviving venue IDs so lobby selections keep their existing mappings.
+        orlando_fallbacks = {4042, 4048, 4050, 4054, 4060, 4066, 4068, 4142, 4144, 4150}
+        duplicate_courts = {4062, 4149}
+        excluded_stadiums = orlando_fallbacks | duplicate_courts
         for identifier, venue_id, stadium, name, location in alternatives:
+            if stadium in excluded_stadiums:
+                continue
             venues[identifier] = dict(rio, ID=str(venue_id), NAME=name, LOC=location,
                                       STADIUM_IDS=f"{stadium}:{stadium}:")
         for identifier, venue_id in (("KEZAR", 37), ("KINGDREW", 38)):
             venues[identifier + "5V5"] = dict(venues[identifier], ID=str(venue_id),
                                                TEAM_TYPE="TEAMTYPE_5V5")
-        if os.getenv("NBA_LIVE_RUN_MIGOS_TEST") == "1":
-            rio["HOME"] = "3504"
         for venue_id, (stadium, _) in enumerate(full_courts, 120):
+            if stadium in excluded_stadiums:
+                continue
             identifier = f"COURT{stadium}"
             venues[identifier + "5V5"] = dict(venues[identifier], ID=str(venue_id),
                                                TEAM_TYPE="TEAMTYPE_5V5")
